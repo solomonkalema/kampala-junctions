@@ -116,6 +116,18 @@ details.tt{margin-top:12px;border:1px solid var(--line);border-radius:8px;paddin
 #lightbox img{max-width:none;width:180vw;width:min(1700px,180vw);display:block;margin:auto;background:#fff;border-radius:6px}
 .hint{font-size:12px;color:var(--ink3)}
 @media (max-width:1100px){#list{display:none}#legend{left:14px}#detail{position:absolute;right:0;top:0;bottom:0;box-shadow:var(--shadow);z-index:900}}
+/* Phones: compact header and bar so the map keeps most of the screen; the legend folds to its title (tap to open) */
+#legend h4{cursor:pointer}
+@media (max-width:700px){
+  header{padding:6px 10px;gap:8px} header h1{font-size:14.5px} header h1 span{display:none} .lights{display:none}
+  .stats{margin-left:0;width:100%;flex-wrap:nowrap;overflow-x:auto;gap:5px} .stat{min-width:0;padding:2px 7px;flex:none}
+  .stat b{font-size:13.5px;display:inline;margin-right:4px} .stat small{font-size:9.5px}
+  .bar{padding:6px 10px;gap:6px} .bar label input[type=checkbox]{display:none} .bar label:has(input[type=checkbox]){display:none}
+  .bar input[type=search]{width:auto;flex:1 1 120px} .bar select{max-width:150px}
+  #legend{left:8px;bottom:18px;max-width:72%;max-height:55%;overflow:auto;padding:7px 10px}
+  #legend:not(.open)>*:not(h4){display:none} #legend h4{margin:0} #legend h4::after{content:'  ▸ tap for key'} #legend.open h4::after{content:'  ▾'}
+  #detail{left:0;width:100%;top:28%;border-radius:12px 12px 0 0}
+}
 /* Older engines (QGIS's built-in QtWebKit = Safari 10) have neither CSS grid nor flex "gap": lay out with floats and margins instead */
 @supports not (display:grid){
   .kv{display:block;overflow:hidden} .kv dt{float:left;clear:left;width:140px;margin-bottom:5px} .kv dd{margin:0 0 5px 152px}
@@ -239,6 +251,11 @@ function classOf(j) {
 }
 // ------------------------------------------------------------------ map
 const map = L.map('map', {zoomControl: false, zoomSnap: .25}).setView([0.3265, 32.592], 13.75);
+// Centre a point in the part of the map left visible: on phones the junction sheet covers the lower part of the map
+function focusAt(ll, z, o) { const dt = document.getElementById('detail'), mr = document.getElementById('map').getBoundingClientRect();
+  let top = mr.bottom; if (dt && dt.classList.contains('open') && window.innerWidth <= 700) top = Math.min(top, dt.getBoundingClientRect().top);
+  const dy = (mr.bottom - top) / 2; if (dy <= 0) return map.setView(ll, z, o);
+  map.setView(map.unproject(map.project(ll, z).add([0, dy]), z), z, o); }
 L.control.zoom({position: 'topright'}).addTo(map);
 const esri = (svc, o) => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/' + svc + '/MapServer/tile/{z}/{y}/{x}', Object.assign({maxZoom: 19, maxNativeZoom: 16, attribution: 'Basemap &copy; Esri and its data providers'}, o));
 const tiles = {
@@ -353,6 +370,7 @@ function renderList() {
   D.forEach(j => markers[j.junction_id].setIcon(icon(j)));
 }
 $('#list').addEventListener('click', e => { const r = e.target.closest('.row'); if (r) select(D.find(j => j.junction_id === r.dataset.id), true); });
+$('#legend').addEventListener('click', e => { if (e.target.closest('h4')) $('#legend').classList.toggle('open'); });
 function renderLegend() {
   const seen = new Map(); D.forEach(j => { const [l, c] = classOf(j); seen.set(l, [c, (seen.get(l) || [c, 0])[1] + 1]); });
   let keys = [...seen.keys()]; if (NUMERIC[theme]) keys = NUMERIC[theme].map(b => b[2]).filter(k => seen.has(k)).concat(seen.has('No data') ? ['No data'] : []);
@@ -364,7 +382,7 @@ let planI = 0, patI = 1, timer = null, tNow = 0;
 function select(j, fly) { sel = j; try { history.replaceState(null, '', location.search + '#' + j.junction_id); } catch (e) {} planI = 0; patI = j.patterns && j.patterns.length > 1 ? 1 : 0; stop(); tNow = 0;
   document.body.classList.add('hassel'); refresh(); renderDetail();
   if (QG && !fromQgis) { try { QG.junctionSelected(j.junction_id); } catch (e) {} }    // zoom the QGIS map and select the feature there
-  if (fly && !PANEL) setTimeout(() => { map.invalidateSize(); map.setView([j.lat, j.lon], Math.max(map.getZoom(), 16.5), {animate: map.getZoom() > 10}); }, 60); }
+  if (fly && !PANEL) setTimeout(() => { map.invalidateSize(); focusAt([j.lat, j.lon], Math.max(map.getZoom(), 16.5), {animate: map.getZoom() > 10}); }, 60); }
 function close() { sel = null; stop(); document.body.classList.remove('hassel'); $('#detail').classList.remove('open'); refresh(); setTimeout(() => map.invalidateSize(), 50); if (QG) { try { QG.junctionSelected(''); } catch (e) {} } }
 // called by the QGIS plugin when a junction is clicked or selected on the QGIS map
 window.qgisSelect = id => { const j = D.find(x => x.junction_id === id); if (!j) return false; fromQgis = true; try { select(j, true); } finally { fromQgis = false; } return true; };
@@ -453,7 +471,7 @@ $('#detail').addEventListener('click', e => {
   if (e.target.id === 'play') return timer ? stop() : play();
   if (e.target.id === 'copyT') return copyText(timingCSV(), e.target);
   if (e.target.dataset.det && QG) { try { QG.showDetector(e.target.dataset.det); } catch (err) {} if (PANEL) return; }
-  if (e.target.dataset.det) { const d = DET.find(x => x.id === e.target.dataset.det); $('#dets').checked = true; map.setView([d.lat, d.lon], Math.max(map.getZoom(), 17)); drawDetectors(); detMarkers[d.id].openTooltip(); return; }
+  if (e.target.dataset.det) { const d = DET.find(x => x.id === e.target.dataset.det); $('#dets').checked = true; focusAt([d.lat, d.lon], Math.max(map.getZoom(), 17)); drawDetectors(); detMarkers[d.id].openTooltip(); return; }
   if (e.target.dataset.sheet) { e.preventDefault(); $('#lightbox img').src = e.target.dataset.sheet; $('#lightbox').style.display = 'block'; return; }
   if (e.target.dataset.zoom) { $('#lightbox img').src = e.target.src; $('#lightbox').style.display = 'block'; }
 });
