@@ -40,6 +40,7 @@ main{flex:1;display:flex;min-height:0;position:relative}
 .row .n{flex:none;min-width:30px;height:22px;border-radius:11px;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 6px}
 .row b{font-weight:600;font-size:13px;display:block} .row small{color:var(--ink2);font-size:11.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
 #map{flex:1;min-width:0;background:#dde3e8}
+.seqonly .tt,.seqonly .splith,.seqonly #split,.seqonly #patSeg{display:none}
 #map.bi-beige{background:#f3eee3} #map.bi-grey{background:#eceff1}
 .rl{pointer-events:none} .rl span{position:absolute;white-space:nowrap;font:600 11px "Segoe UI",system-ui,sans-serif;color:#55606b;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff;display:none}
 #map.bi-beige .rl span{color:#6e5f49;text-shadow:0 0 3px #f8f4ec,0 0 3px #f8f4ec,0 0 2px #f8f4ec}
@@ -263,6 +264,27 @@ const BASE =JSON.parse(JSON.stringify(window.JUNCTIONS));
 const LS = 'kla-signals-edits-v1';
 let edits = {}; try { edits = JSON.parse(localStorage.getItem(LS) || '{}'); } catch (e) {}
 const D = BASE.map(j => Object.assign({}, j, edits[j.junction_id] || {}));
+// Stage-order playback for junctions with documented staging but no timings (user request, 13 Dec 2026).
+// Only the ORDER is from the documents: each stage is drawn the same nominal width and no seconds are shown (j.seq).
+D.forEach(j => {
+  if (j.plans || !j.stage_table || j.stage_table.length < 2) return;
+  const ids = j.phase_table ? j.phase_table.map(r => r[0]) : null, pedOf = {};
+  (j.phase_table || []).forEach(r => { pedOf[r[0]] = /^P\d|ped|crossing/i.test(r[0] + ' ' + r[1]) && !/^V/.test(r[0]); });
+  const st = j.stage_table.map(r => { const out = [];
+    // drop drawing remarks such as "(V8 label shown at a stop bar)"; keep a correction after "=" ("labelled V3 in the box, = V5")
+    const t = r[1].replace(/\(([^)]*)\)/g, (m, q) => /label shown|labelled [A-Z]/.test(q) ? (q.includes('=') ? ' ' + q.split('=').pop() + ' ' : ' ') : m);
+    if (ids) (t.match(/[A-Za-z]{0,2}\d*[A-Za-z]?/g) || []).forEach(w => { if (w && ids.includes(w) && !out.includes(w)) out.push(w); });
+    else (t.match(/\b\d{1,2}[A-Z]?\b/g) || []).forEach(w => { if (!out.includes(w)) out.push(w); pedOf[w] = /P$/.test(w); });
+    return out; });
+  const all = ids ? ids.filter(g => st.some(x => x.includes(g))) : [...new Set([].concat(...st))].sort((a, b) => parseInt(a) - parseInt(b) || (a < b ? -1 : 1));
+  if (!all.length || st.some(x => !x.length)) return;
+  const n = st.length, groups = all.map(g => { const ped = !!pedOf[g], row = [];
+    st.forEach((x, i) => { const on = x.includes(g), nx = st[(i + 1) % n].includes(g); row.push(on ? 'G' : 'R', on ? (nx ? 'G' : ped ? 'R' : 'Y') : 'R', on && nx ? 'G' : 'R'); });
+    return {g, s: row, ped}; });
+  j.plans = [{name: 'Stage order only — no timings on file', marks: Array(n * 3).fill(''), groups}];
+  j.patterns = [{name: 'Order only', cycle: n * 10, steps: [].concat(...st.map(() => [8, 1, 1]))}];
+  j.step_phase = [].concat(...st.map((_, i) => [i, i, i])); j.split_label = 'Stage '; j.splits = []; j.seq = true; j.seq_names = j.stage_table.map(r => r[0]);
+});
 D.forEach(j => j.detectors = j.kind === 'jica' ? (j.image_detectors || 0) + (j.ultrasonic_detectors || 0) : null);
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -565,21 +587,22 @@ function renderDetail() {
     <div class="dlist" style="margin-top:8px"><button data-eqzoom="1">Show the equipment on the map</button></div></div>`; }
   else if (/ultrasonic|image/i.test(j.detection || '') && j.kind !== 'jica') h += `<div class="sec"><h3>Detector positions</h3><p class="hint" style="margin:0">${esc(j.detection)}. Their positions are on the layout drawing below; they are not mapped individually.</p></div>`;
   if (j.plans) {
-    h += `<div class="sec"><h3>Signal phasing plan</h3>
+    h += `<div class="sec${j.seq ? ' seqonly' : ''}"><h3>${j.seq ? 'Stage order (no timings on file)' : 'Signal phasing plan'}</h3>
+      ${j.seq ? `<div class="note" style="margin-bottom:8px"><b>Order of stages only.</b> No cycle or green times have been found for this junction, so every stage is drawn the same width and the bar lengths mean nothing. Stages called on demand are shown as if they run every cycle. ${esc(j.phasing_summary || '')}</div>` : ''}
       <div class="ctl">${j.plans.length > 1 ? `<div class="seg" id="planSeg">${j.plans.map((p, i) => `<button data-i="${i}" class="${i === planI ? 'on' : ''}">${esc(p.name)}</button>`).join('')}</div>` : `<span class="chip">${esc(j.plans[0].name)}</span>`}</div>
-      <div class="ctl"><div class="seg" id="patSeg">${j.patterns.map((p, i) => `<button data-i="${i}" class="${i === patI ? 'on' : ''}" title="Cycle ${p.cycle} s">${p.name} · ${p.cycle}s</button>`).join('')}</div>
+      <div class="ctl"><div class="seg" id="patSeg">${j.patterns.map((p, i) => `<button data-i="${i}" class="${i === patI ? 'on' : ''}" title="${j.seq ? 'No timings on file' : 'Cycle ' + p.cycle + ' s'}">${j.seq ? 'Order only' : p.name + ' · ' + p.cycle + 's'}</button>`).join('')}</div>
       <button class="play" id="play">▶ Play cycle</button><span class="clock" id="clock"></span></div>
       <svg id="ladder"></svg><div class="now" id="now"></div>
       <div class="dialrow"><svg id="dial" viewBox="0 0 160 160"></svg><div id="phsum"></div></div>
       <div class="lg"><span><i style="background:var(--g)"></i>Green</span><span><i style="background:repeating-linear-gradient(90deg,var(--g) 0 3px,#fff 3px 5px)"></i>Flashing green</span><span><i style="background:var(--y)"></i>Yellow</span>
       <span><i style="background:linear-gradient(var(--r) 50%,var(--y) 50%)"></i>Red + yellow</span><span><i style="background:var(--r-soft)"></i>Red</span><span>○ long / △ medium variable step</span></div>
-      <h3 style="margin-top:16px">${j.split_label ? "Stage" : "Phase"} split (% of cycle) — <span id="splitName"></span></h3><div class="split" id="split"></div>
+      <h3 class="splith" style="margin-top:16px">${j.split_label ? "Stage" : "Phase"} split (% of cycle) — <span id="splitName"></span></h3><div class="split" id="split"></div>
       <details class="tt"><summary>Timing table: seconds per step, every pattern</summary><div id="ttable"></div>
         <button class="btn" id="copyT" style="margin-top:8px">Copy table as CSV</button></details>
-      <p class="hint" style="margin:8px 0 0">Space bar plays or pauses; arrow keys move one second. ${j.img && j.img.phasing ? `<a href="#" data-sheet="${IMGURL(j.img.phasing)}">Open the full phasing diagram, all patterns on one sheet</a>` : ''}</p>
+      <p class="hint" style="margin:8px 0 0">Space bar plays or pauses${j.seq ? '' : '; arrow keys move one second'}. ${j.img && j.img.phasing ? `<a href="#" data-sheet="${IMGURL(j.img.phasing)}">Open the full phasing diagram, all patterns on one sheet</a>` : ''}</p>
       ${j.phasing_note ? `<div class="note">${esc(j.phasing_note)}</div>` : ''}${j.kind === 'jica' && j.notes ? `<div class="note">${esc(j.notes)}</div>` : ''}
-      ${j.phase_table ? `<h3 style="margin-top:16px">Phases</h3><dl class="kv pt">${j.phase_table.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>
-        <h3 style="margin-top:16px">Stages</h3><dl class="kv pt">${j.stage_table.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>` : ''}</div>`;
+      ${j.phase_table ? `<h3 style="margin-top:16px">Phases</h3><dl class="kv pt">${j.phase_table.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>` : ''}
+      ${j.stage_table && (j.phase_table || j.seq) ? `<h3 style="margin-top:16px">Stages</h3><dl class="kv pt">${j.stage_table.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>` : ''}</div>`;
   }
   if (!j.plans && j.phasing_summary) {
     h += `<div class="sec"><h3>Signal phasing</h3><p style="margin:0 0 8px">${esc(j.phasing_summary)}</p>
@@ -628,8 +651,9 @@ function drawLadder() {
   let t = 0; const starts = d.map(v => { const a = t; t += v; return a; });
   // variable-step markers and step ticks
   plan.marks.forEach((m, i) => { if (m && d[i]) s += `<text x="${x(starts[i] + d[i] / 2)}" y="11" text-anchor="middle" style="font-size:12px">${m === 'L' ? '○' : '△'}</text>`; });
-  for (let k = 0; k <= C; k += (C > 130 ? 20 : 10)) s += `<line x1="${x(k)}" x2="${x(k)}" y1="${top - 6}" y2="${H - 18}" stroke="#e3e8ec"/><text x="${x(k)}" y="${H - 5}" text-anchor="middle">${k}</text>`;
-  s += `<text x="${x(C) + 3}" y="${H - 5}" style="fill:var(--ink3)">s</text>`;
+  if (j.seq) s += `<text x="${x(C / 2)}" y="${H - 5}" text-anchor="middle" style="fill:var(--ink3)">order only · not to scale · no timings on file</text>`;
+  else for (let k = 0; k <= C; k += (C > 130 ? 20 : 10)) s += `<line x1="${x(k)}" x2="${x(k)}" y1="${top - 6}" y2="${H - 18}" stroke="#e3e8ec"/><text x="${x(k)}" y="${H - 5}" text-anchor="middle">${k}</text>`;
+  if (!j.seq) s += `<text x="${x(C) + 3}" y="${H - 5}" style="fill:var(--ink3)">s</text>`;
   plan.groups.forEach((g, r) => {
     const y = top + r * RH, ped = g.ped != null ? g.ped : /P$/i.test(g.g);
     s += `<text x="${L0 - 14}" y="${y + 12}" text-anchor="end" style="font-weight:600;fill:var(--ink)">${esc(g.g)}</text><circle class="lamp" data-r="${r}" cx="${L0 - 7}" cy="${y + 8}" r="4" fill="#ccd3da"/>`;
@@ -637,27 +661,27 @@ function drawLadder() {
     while (i < d.length) { let k = i; while (k + 1 < d.length && g.s[k + 1] === g.s[i]) k++;
       const a = x(starts[i]), b = x(starts[k] + d[k]), st = g.s[i], thin = st === 'R' || st === 'D';
       const fill = st === 'F' ? 'url(#fl)' : st === 'A' ? 'url(#ry)' : COL[st];
-      if (b > a) s += `<rect x="${a}" y="${y + (thin ? 5 : (ped ? 3 : 1))}" width="${Math.max(b - a, .8)}" height="${thin ? 6 : (ped ? 10 : 14)}" rx="${thin ? 3 : 2}" fill="${fill}"><title>${g.g}: ${ {G: 'green', F: 'flashing green', Y: 'yellow', A: 'red + yellow', R: 'red', D: 'dark'}[st]} ${starts[i]}–${starts[k] + d[k]} s</title></rect>`;
+      if (b > a) s += `<rect x="${a}" y="${y + (thin ? 5 : (ped ? 3 : 1))}" width="${Math.max(b - a, .8)}" height="${thin ? 6 : (ped ? 10 : 14)}" rx="${thin ? 3 : 2}" fill="${fill}"><title>${g.g}: ${ {G: 'green', F: 'flashing green', Y: 'yellow', A: 'red + yellow', R: 'red', D: 'dark'}[st]}${j.seq ? '' : ' ' + starts[i] + '–' + (starts[k] + d[k]) + ' s'}</title></rect>`;
       i = k + 1; }
   });
   const sph = j.step_phase || [], nph = sph.length ? Math.max(...sph) + 1 : 0, lab = j.split_label ? 'Stage ' : 'φ';
   const phDur = Array(nph).fill(0), phStart = Array(nph).fill(null);
   d.forEach((v, i) => { const k = sph[i]; if (k == null) return; phDur[k] += v; if (phStart[k] == null) phStart[k] = starts[i]; });
-  d.forEach((v, i) => { if (v && sph[i] != null) s += `<rect x="${x(starts[i])}" y="${top - 12}" width="${Math.max(x(starts[i] + v) - x(starts[i]) - .4, .4)}" height="4" fill="${PH[sph[i] % PH.length]}"><title>${lab}${sph[i] + 1}, step ${i + 1}: ${v} s</title></rect>`; });
+  d.forEach((v, i) => { if (v && sph[i] != null) s += `<rect x="${x(starts[i])}" y="${top - 12}" width="${Math.max(x(starts[i] + v) - x(starts[i]) - .4, .4)}" height="4" fill="${PH[sph[i] % PH.length]}"><title>${lab}${sph[i] + 1}${j.seq ? '' : ', step ' + (i + 1) + ': ' + v + ' s'}</title></rect>`; });
   s += `<line id="cur" x1="${x(tNow)}" x2="${x(tNow)}" y1="${top - 8}" y2="${H - 18}" stroke="var(--ink)" stroke-width="1.5"/>`;
   const svg = $('#ladder'); svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = s;
-  svg._m = {plan, d, starts, C, x, sph, nph, lab};
+  svg._m = {plan, d, starts, C, x, sph, nph, lab, seq: !!j.seq};
   // cycle dial
   const arc = (a0, a1, r0, r1) => { const p = (a, r) => [80 + r * Math.sin(a), 80 - r * Math.cos(a)], A = a0 * 2 * Math.PI / C, B = a1 * 2 * Math.PI / C, big = B - A > Math.PI ? 1 : 0;
     const [x0, y0] = p(A, r1), [x1, y1] = p(B, r1), [x2, y2] = p(B, r0), [x3, y3] = p(A, r0); return `M${x0} ${y0}A${r1} ${r1} 0 ${big} 1 ${x1} ${y1}L${x2} ${y2}A${r0} ${r0} 0 ${big} 0 ${x3} ${y3}Z`; };
   let ds = `<circle cx="80" cy="80" r="70" fill="#eef1f4"/>`;
-  for (let k = 0; k < nph; k++) if (phDur[k] > 0) { ds += `<path d="${arc(phStart[k] + .25, phStart[k] + phDur[k] - .25, 46, 70)}" fill="${PH[k % PH.length]}"><title>${lab}${k + 1}: ${phDur[k]} s</title></path>`;
+  for (let k = 0; k < nph; k++) if (phDur[k] > 0) { ds += `<path d="${arc(phStart[k] + .25, phStart[k] + phDur[k] - .25, 46, 70)}" fill="${PH[k % PH.length]}"><title>${lab}${k + 1}${j.seq ? '' : ': ' + phDur[k] + ' s'}</title></path>`;
     const mid = (phStart[k] + phDur[k] / 2) * 2 * Math.PI / C; if (phDur[k] / C > .07) ds += `<text x="${80 + 58 * Math.sin(mid)}" y="${80 - 58 * Math.cos(mid) + 4}" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#fff">${k + 1}</text>`; }
   ds += `<circle cx="80" cy="80" r="44" fill="#fff"/><text id="dialT" x="80" y="78" text-anchor="middle" style="font-size:22px;font-weight:700;fill:#16202b"></text><text id="dialP" x="80" y="96" text-anchor="middle" style="font-size:11px;fill:#51606f"></text>
     <line id="hand" x1="80" y1="36" x2="80" y2="8" stroke="#16202b" stroke-width="2.5" stroke-linecap="round"/>`;
   $('#dial').innerHTML = ds;
   const grp = k => plan.groups.filter(g => g.s.some((st, i) => sph[i] === k && (st === 'G' || st === 'F'))).map(g => g.g).join(' · ');
-  $('#phsum').innerHTML = Array.from({length: nph}, (_, k) => `<div class="phr" data-k="${k}"><i style="background:${PH[k % PH.length]}"></i><b>${lab}${k + 1}</b><span title="${esc(grp(k))}">${esc(grp(k)) || '–'}</span><em>${phDur[k]} s · ${(100 * phDur[k] / C).toFixed(0)}%</em></div>`).join('');
+  $('#phsum').innerHTML = Array.from({length: nph}, (_, k) => `<div class="phr" data-k="${k}"><i style="background:${PH[k % PH.length]}"></i><b>${lab}${k + 1}</b><span title="${esc(grp(k))}">${esc(grp(k)) || '–'}</span><em>${j.seq ? '' : phDur[k] + ' s · ' + (100 * phDur[k] / C).toFixed(0) + '%'}</em></div>`).join('');
   // timing table
   $('#ttable').innerHTML = `<table class="ttab"><thead><tr><th>Step</th><th>${lab === 'φ' ? 'Phase' : 'Stage'}</th><th>Type</th>${j.patterns.map(q => `<th>${esc(q.name.split(' ')[0] === 'Set' ? q.name.slice(0, 5) : q.name)}</th>`).join('')}</tr></thead><tbody>` +
     d.map((_, i) => `<tr data-step="${i}"><td>${i + 1}</td><td>${sph[i] != null ? lab + (sph[i] + 1) : ''}</td><td>${plan.marks[i] === 'L' ? 'long, variable' : plan.marks[i] === 'M' ? 'medium, variable' : plan.groups.some(g => g.s[i] === 'Y' || g.s[i] === 'A') ? 'change' : plan.groups.some(g => g.s[i] === 'F') ? 'ped. clearance' : plan.groups.every(g => g.s[i] === 'R' || g.s[i] === 'D') ? 'all red' : 'fixed'}</td>${j.patterns.map(q => `<td>${q.steps[i]}</td>`).join('')}</tr>`).join('') +
@@ -676,9 +700,9 @@ function tick() {
   m.plan.groups.forEach((g, r) => { const st = g.s[i]; let col = lampCol[st]; if (st === 'F' && Math.floor(tNow * 2) % 2) col = '#ccd3da';
     document.querySelector(`.lamp[data-r="${r}"]`).setAttribute('fill', col); if (st === 'G' || st === 'F') on.push(g.g); });
   const k = m.sph[i];
-  $('#clock').textContent = `t = ${tNow.toFixed(0).padStart(3, ' ')} / ${m.C} s · step ${i + 1}` + (k != null ? ` · ${m.lab}${k + 1}` : '');
+  $('#clock').textContent = m.seq ? (k != null ? `${m.lab}${k + 1} of ${m.nph} · order only` : '') : `t = ${tNow.toFixed(0).padStart(3, ' ')} / ${m.C} s · step ${i + 1}` + (k != null ? ` · ${m.lab}${k + 1}` : '');
   $('#now').innerHTML = on.length ? `Running now: <b>${on.join(' · ')}</b>` : 'All red (clearance)';
-  const hand = $('#hand'); if (hand) { hand.setAttribute('transform', `rotate(${tNow / m.C * 360} 80 80)`); $('#dialT').textContent = Math.floor(tNow) + ' s'; $('#dialP').textContent = k != null ? (m.lab === 'φ' ? 'phase ' : 'stage ') + (k + 1) : ''; }
+  const hand = $('#hand'); if (hand) { hand.setAttribute('transform', `rotate(${tNow / m.C * 360} 80 80)`); $('#dialT').textContent = m.seq ? '' : Math.floor(tNow) + ' s'; $('#dialP').textContent = k != null ? (m.lab === 'φ' ? 'phase ' : 'stage ') + (k + 1) : ''; }
   document.querySelectorAll('.phr').forEach(r => r.classList.toggle('cur', +r.dataset.k === k));
   document.querySelectorAll('.ttab tbody tr').forEach(r => r.classList.toggle('cur', +r.dataset.step === i));
   const j = sel, fp = j.img && j.img.flow_panels;
@@ -720,7 +744,7 @@ $('#tview').addEventListener('click', e => { const th = e.target.closest('th'), 
   if (tr) { $('#tview').style.display = 'none'; select(D.find(j => j.junction_id === tr.dataset.id), true); } });
 // ------------------------------------------------------------------ edits + export
 function save(j, fields) { const e = edits[j.junction_id] = edits[j.junction_id] || {}; fields.forEach(f => e[f] = j[f]); try { localStorage.setItem(LS, JSON.stringify(edits)); } catch (err) {} }
-const SKIP = ['plans', 'patterns', 'splits', 'img', 'lat', 'lon', 'kind', '_dim', 'detectors', 'sheet_title', 'plan_sets'];
+const SKIP = ['seq', 'seq_names', 'plans', 'patterns', 'splits', 'img', 'lat', 'lon', 'kind', '_dim', 'detectors', 'sheet_title', 'plan_sets'];
 function download(name, text, type) { if (QG) { try { QG.saveFile(name, text); } catch (e) {} return; } const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
 $('#expG').onclick = () => download('jica_junctions_edited.geojson', JSON.stringify({type: 'FeatureCollection', name: 'jica_signalised_junctions',
   features: D.map(j => ({type: 'Feature', properties: Object.fromEntries(Object.entries(j).filter(([k]) => !SKIP.includes(k))), geometry: {type: 'Point', coordinates: [j.lon, j.lat]}}))}, null, 1), 'application/geo+json');
