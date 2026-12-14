@@ -417,7 +417,10 @@ const wantBase = savedBase || 'sat', canTiles = navigator.onLine !== false && BA
 setBase(PAL[wantBase] || canTiles ? wantBase : 'beige');
 if (tiles.sat && tiles.sat.on) { let satOk = false; tiles.sat.on('tileload', () => { satOk = true; });
   tiles.sat.on('tileerror', () => { if (!satOk && baseKey === 'sat' && !savedBase) setBase('beige'); }); }
-if (window.DOWNLOADS) {   // website: offer the QGIS package, PDF sheets and offline copies
+// Website: offer the QGIS package, PDF sheets and offline copies, but only on the address ending in ?downloads.
+// The plain address is the one in the LinkedIn post and shows no Downloads button (user instruction, 14 Dec 2026).
+// Not remembered on the device, so each address always behaves the same way.
+if (window.DOWNLOADS && /[?&]downloads(=|&|$)/.test(location.search)) {
   $('#dl').hidden = false;
   $('#dlbox .dlc').innerHTML = '<h2>Downloads</h2><p class="hint" style="margin:0">Free to download, no sign-in needed. Large files: use Wi-Fi.</p>' +
     window.DOWNLOADS.map(d => `<a class="dli" href="${d.url}" download><b>${esc(d.title)}</b> <span class="hint">${esc(d.size)}</span><small>${esc(d.what)}</small>${d.steps ? '<ol>' + d.steps.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol>' : ''}</a>`).join('') +
